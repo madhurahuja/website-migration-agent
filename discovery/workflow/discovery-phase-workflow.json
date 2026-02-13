@@ -1,0 +1,242 @@
+{
+    "name": "Website Discovery - Sitemap Only",
+    "nodes": [
+        {
+            "parameters": {},
+            "id": "manual-trigger",
+            "name": "When clicking 'Test workflow'",
+            "type": "n8n-nodes-base.manualTrigger",
+            "typeVersion": 1,
+            "position": [
+                250,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "assignments": {
+                    "assignments": [
+                        {
+                            "id": "base-url-assignment",
+                            "name": "base_url",
+                            "value": "https://workforce.equifax.com",
+                            "type": "string"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "set-base-url",
+            "name": "Set Base URL",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.3,
+            "position": [
+                450,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "url": "={{ $json.base_url }}/robots.txt",
+                "options": {
+                    "response": {
+                        "response": {
+                            "fullResponse": true,
+                            "neverError": true
+                        }
+                    }
+                }
+            },
+            "id": "fetch-robots",
+            "name": "Fetch robots.txt",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                650,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Parse robots.txt and extract sitemap URLs\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const robotsTxt = item.json.data || item.json.body || '';\n  const baseUrl = item.json.base_url;\n  const statusCode = item.json.statusCode || 404;\n  \n  const sitemapUrls = new Set();\n  \n  if (statusCode === 200 && robotsTxt) {\n    const regex = /^\\s*sitemap:\\s*([^\\s#]+)/gim;\n    let match;\n    \n    while ((match = regex.exec(robotsTxt)) !== null) {\n      sitemapUrls.add(match[1].trim());\n    }\n  }\n  \n  results.push({\n    json: {\n      base_url: baseUrl,\n      sitemap_urls: Array.from(sitemapUrls),\n      has_sitemaps: sitemapUrls.size > 0\n    }\n  });\n}\n\nreturn results;"
+            },
+            "id": "parse-robots",
+            "name": "Parse robots.txt",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                850,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "fieldToSplitOut": "sitemap_urls",
+                "options": {}
+            },
+            "id": "split-sitemaps",
+            "name": "Split Sitemap URLs",
+            "type": "n8n-nodes-base.splitOut",
+            "typeVersion": 1,
+            "position": [
+                1050,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Prepare Sitemap URL for HTTP Request\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  let sitemapUrl = item.json.sitemap_urls || item.json.url || item.json;\n  const baseUrl = item.json.base_url;\n  \n  if (typeof sitemapUrl === 'object' && sitemapUrl !== null) {\n    sitemapUrl = sitemapUrl.sitemap_urls || sitemapUrl.url || '';\n  }\n  \n  if (typeof sitemapUrl !== 'string') {\n    console.error('ERROR: sitemapUrl is not a string:', typeof sitemapUrl, sitemapUrl);\n    continue;\n  }\n  \n  if (!sitemapUrl || !sitemapUrl.startsWith('http')) {\n    console.error('ERROR: Invalid URL:', sitemapUrl);\n    continue;\n  }\n  \n  results.push({\n    json: {\n      url: sitemapUrl,\n      base_url: baseUrl,\n      sitemap_urls: sitemapUrl\n    }\n  });\n}\n\nreturn results;"
+            },
+            "id": "prepare-sitemap-url",
+            "name": "Prepare Sitemap URL",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1250,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "GET",
+                "url": "={{ $json.url }}",
+                "options": {
+                    "response": {
+                        "response": {
+                            "fullResponse": true,
+                            "neverError": true
+                        }
+                    }
+                }
+            },
+            "id": "fetch-sitemap",
+            "name": "Fetch Sitemap",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1450,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Parse sitemap XML and extract URLs\nconst items = $input.all();\nconst allUrls = [];\n\nfor (const item of items) {\n  const baseUrl = item.json.base_url;\n  const xmlContent = item.json.data || item.json.body || '';\n  const statusCode = item.json.statusCode || 404;\n  \n  if (statusCode !== 200 || !xmlContent) {\n    continue;\n  }\n  \n  const urlRegex = /<loc>([^<]+)<\\/loc>/g;\n  let match;\n  \n  while ((match = urlRegex.exec(xmlContent)) !== null) {\n    const url = match[1].trim();\n    \n    if (!url.endsWith('.xml')) {\n      allUrls.push({\n        json: {\n          url: url,\n          source: 'sitemap',\n          base_url: baseUrl\n        }\n      });\n    }\n  }\n}\n\nreturn allUrls;"
+            },
+            "id": "parse-sitemap",
+            "name": "Parse Sitemap XML",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1650,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Aggregate, deduplicate, filter, and prioritize URLs\nconst items = $input.all();\nconst baseUrl = items[0]?.json?.base_url || '';\nconst urlMap = new Map();\n\nfor (const item of items) {\n  const url = item.json.url;\n  const source = item.json.source || 'sitemap';\n  \n  if (!url) continue;\n  \n  if (!urlMap.has(url)) {\n    urlMap.set(url, { url, source });\n  }\n}\n\nlet urls = Array.from(urlMap.values());\n\nconst excludePatterns = [\n  /\\/wp-admin\\//i,\n  /\\/wp-login/i,\n  /\\/login/i,\n  /\\/admin/i,\n  /\\.pdf$/i,\n  /\\.zip$/i,\n  /\\.exe$/i,\n  /\\.dmg$/i,\n  /\\?.*logout/i,\n  /\\/feed\\//i,\n  /\\/tag\\//i,\n  /\\/author\\//i\n];\n\nurls = urls.filter(item => {\n  return !excludePatterns.some(pattern => pattern.test(item.url));\n});\n\nconst prioritize = (url) => {\n  const urlLower = url.toLowerCase();\n  \n  if (urlLower === baseUrl || urlLower === baseUrl + '/') return 'high';\n  if (urlLower.includes('/about')) return 'high';\n  if (urlLower.includes('/pricing')) return 'high';\n  if (urlLower.includes('/contact')) return 'high';\n  if (urlLower.includes('/services')) return 'high';\n  if (urlLower.includes('/products')) return 'high';\n  \n  if (urlLower.includes('/blog')) return 'medium';\n  if (urlLower.includes('/news')) return 'medium';\n  if (urlLower.includes('/features')) return 'medium';\n  \n  return 'low';\n};\n\nurls = urls.map(item => ({\n  ...item,\n  priority: prioritize(item.url)\n}));\n\nconst priorityOrder = { high: 0, medium: 1, low: 2 };\nurls.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);\n\nreturn [{\n  json: {\n    base_url: baseUrl,\n    urls: urls,\n    total_urls: urls.length,\n    discovery_complete: true\n  }\n}];"
+            },
+            "id": "refine-prioritize",
+            "name": "Refine & Prioritize URLs",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1850,
+                300
+            ]
+        }
+    ],
+    "connections": {
+        "When clicking 'Test workflow'": {
+            "main": [
+                [
+                    {
+                        "node": "Set Base URL",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Set Base URL": {
+            "main": [
+                [
+                    {
+                        "node": "Fetch robots.txt",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Fetch robots.txt": {
+            "main": [
+                [
+                    {
+                        "node": "Parse robots.txt",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse robots.txt": {
+            "main": [
+                [
+                    {
+                        "node": "Split Sitemap URLs",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Split Sitemap URLs": {
+            "main": [
+                [
+                    {
+                        "node": "Prepare Sitemap URL",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Prepare Sitemap URL": {
+            "main": [
+                [
+                    {
+                        "node": "Fetch Sitemap",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Fetch Sitemap": {
+            "main": [
+                [
+                    {
+                        "node": "Parse Sitemap XML",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse Sitemap XML": {
+            "main": [
+                [
+                    {
+                        "node": "Refine & Prioritize URLs",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "pinData": {},
+    "settings": {
+        "executionOrder": "v1"
+    }
+}
